@@ -1,13 +1,17 @@
 {
   "expo": {
-    "name": "Android App Studio",
+    "name": "Topple",
     "slug": "pb8c8ae8d9a68586f89edd4aed1c0f28e",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "scheme": "pb8c8ae8d9a68586f89edd4aed1c0f28e",
-    "platforms": ["ios", "android", "web"],
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ],
     "ios": {
       "supportsTablet": false,
       "requireFullScreen": true,
@@ -24,7 +28,16 @@
       "expo-status-bar",
       "expo-web-browser",
       "expo-image",
-      "expo-font"
+      "expo-font",
+      "react-native-webgpu",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ]
     ],
     "android": {
       "package": "app.androidappstudio.w8wkrw"
