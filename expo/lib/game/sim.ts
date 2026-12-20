@@ -1,15 +1,10 @@
-// The rules of the game, with no React and no three.js: level layout, rolling, hits, lives and rounds.
+// The rules of the game, with no React and no three.js: stages, the ground, rolling, steering, hits and lives.
 
-export const COLORS = [
-  { name: "Red", hex: "#d8402f" },
-  { name: "Blue", hex: "#2f6fd0" },
-  { name: "Yellow", hex: "#f0b92a" },
-  { name: "Green", hex: "#3fa35a" },
-  { name: "Purple", hex: "#8a55c8" },
-] as const;
-
-/** Half the width of the square map, in metres. */
-export const HALF = 60;
+export const STAGES = 30;
+/** Stages that share one look: a new world every five stages. */
+export const STAGES_PER_WORLD = 5;
+/** How many block colours a world has; a block's `color` is an index into them. */
+export const WORLD_COLORS = 5;
 export const BALL_RADIUS = 0.6;
 export const START_LIVES = 3;
 /** Seconds after a wrong hit during which another wrong hit costs nothing. */
@@ -18,6 +13,21 @@ export const HURT_TIME = 1;
 const ACCEL = 22;
 const DRAG_HELD = 1.4;
 const DRAG_FREE = 2.2;
+/** Extra drag while the ball is in water: its top speed drops to about a third. */
+const DRAG_WATER = 3.2;
+/** Extra drag while the finger is held down the screen. */
+const DRAG_BRAKE = 4.5;
+/** How hard a slope pulls the ball downhill. */
+const SLOPE_PULL = 11;
+/** How fast sideways slip dies away, so the ball goes where it points. */
+const GRIP = 4;
+/** Radians a second at full sideways push. */
+const TURN_RATE = 2.4;
+/** Radians a second while turning right round. */
+const SPIN_RATE = 5.5;
+/** Braking below this speed for `FLIP_HOLD` seconds turns the ball right round. */
+const FLIP_SPEED = 2;
+const FLIP_HOLD = 0.35;
 const FALL_SPEED = 2.2;
 
 export const STANDING = 0;
@@ -27,6 +37,11 @@ export const DOWN = 2;
 export type Block = {
   x: number;
   z: number;
+  /** Height of the ground under it. */
+  y: number;
+  /** The ground's slope under it, for its contact shade. */
+  gx: number;
+  gz: number;
   w: number;
   d: number;
   h: number;
@@ -42,24 +57,42 @@ export type Block = {
   fz: number;
 };
 
+/** The ground of a stage: rolling hills made of a few crossing waves, flat at the start and at the edge. */
+export type Terrain = {
+  /** Half the width of the square map, in metres. */
+  half: number;
+  /** Height of the tallest hill and depth of the deepest valley. 0 is flat. */
+  amp: number;
+  /** Height of the water surface; ground below it is under water. `null` on a dry stage. */
+  water: number | null;
+  waves: { kx: number; kz: number; phase: number; a: number }[];
+};
+
 export type Phase = "ready" | "playing" | "cleared" | "over";
 
 export type Game = {
-  round: number;
+  stage: number;
   target: number;
   blocks: Block[];
+  terrain: Terrain;
   ball: { x: number; z: number; vx: number; vz: number };
-  /** The way the camera faces: 0 looks along -z. */
-  camYaw: number;
+  /** The way the ball points, which is the front: 0 looks along -z. The camera sits behind it. */
+  heading: number;
+  /** Radians still to turn while the ball turns right round. */
+  spin: number;
+  /** Seconds the finger has been held down with the ball nearly stopped. */
+  braked: number;
+  /** The ball has turned round under this finger, so holding down now drives it on. */
+  flipped: boolean;
+  wet: boolean;
   lives: number;
   remaining: number;
   toppled: number;
   hurt: number;
   phase: Phase;
-  seed: number;
 };
 
-/** The finger: `x` right and `y` away from the player, each -1..1. */
+/** The finger: `x` right and `y` up the screen, each -1..1. */
 export type Input = { held: boolean; x: number; y: number };
 
 export type GameEvent =
@@ -67,6 +100,8 @@ export type GameEvent =
   | { type: "wrong"; block: number }
   | { type: "bump"; block: number }
   | { type: "wall" }
+  | { type: "splash" }
+  | { type: "turn" }
   | { type: "clear" }
   | { type: "over" };
 
@@ -81,102 +116,174 @@ function rng(seed: number) {
   };
 }
 
-/** The speed a block of this height needs before it falls: small ones go with a tap, tall ones need a run-up. */
-export function speedToTopple(h: number): number {
-  return 1.5 + Math.max(0, h - 1.6) * 2;
-}
-
-/** How many colours stand on the map in a round. */
-export function colorsInRound(round: number): number {
-  return Math.min(COLORS.length, 2 + round);
-}
-
-/** Lays out a round: clusters of mixed colours, none on the ball's starting spot. */
-export function buildLevel(round: number, seed: number, previousTarget = -1): { blocks: Block[]; target: number } {
-  const rand = rng(seed + round * 7919);
-  const colors = colorsInRound(round);
-  let target = Math.floor(rand() * colors);
-  if (target === previousTarget) target = (target + 1) % colors;
-
-  const reach = Math.min(HALF - 6, 24 + round * 5);
-  const clusters = Math.min(22, 6 + round * 2);
-  const blocks: Block[] = [];
-  const fits = (x: number, z: number) =>
-    Math.hypot(x, z) > 7 &&
-    Math.abs(x) < HALF - 3 &&
-    Math.abs(z) < HALF - 3 &&
-    blocks.every((b) => Math.hypot(b.x - x, b.z - z) > 2.6);
-
-  for (let c = 0; c < clusters; c++) {
-    const angle = rand() * Math.PI * 2;
-    const dist = 9 + rand() * (reach - 9);
-    const cx = Math.sin(angle) * dist;
-    const cz = -Math.cos(angle) * dist;
-    const count = 3 + Math.floor(rand() * 4);
-    for (let i = 0; i < count; i++) {
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const x = cx + (rand() - 0.5) * 9;
-        const z = cz + (rand() - 0.5) * 9;
-        if (!fits(x, z)) continue;
-        blocks.push({
-          x,
-          z,
-          w: 0.9 + rand() * 0.7,
-          d: 0.9 + rand() * 0.7,
-          h: 1.6 + rand() * 2,
-          yaw: rand() * Math.PI,
-          // The first block of each cluster is a target, so every cluster is worth a visit.
-          color: i === 0 ? target : Math.floor(rand() * colors),
-          state: STANDING,
-          fall: 0,
-          downFor: 0,
-          fx: 0,
-          fz: 1,
-        });
-        break;
-      }
-    }
-  }
-  return { blocks, target };
-}
-
-export function newGame(seed: number): Game {
-  const { blocks, target } = buildLevel(1, seed);
-  return {
-    round: 1,
-    target,
-    blocks,
-    ball: { x: 0, z: 0, vx: 0, vz: 0 },
-    camYaw: 0,
-    lives: START_LIVES,
-    remaining: blocks.filter((b) => b.color === target).length,
-    toppled: 0,
-    hurt: 0,
-    phase: "ready",
-    seed,
-  };
-}
-
-/** Moves on to the next round with a new target colour. Lives and the toppled count carry over. */
-export function nextRound(game: Game): void {
-  const { blocks, target } = buildLevel(game.round + 1, game.seed, game.target);
-  game.round += 1;
-  game.blocks = blocks;
-  game.target = target;
-  game.remaining = blocks.filter((b) => b.color === target).length;
-  game.ball = { x: 0, z: 0, vx: 0, vz: 0 };
-  game.camYaw = 0;
-  game.hurt = 0;
-  game.phase = "playing";
+function smooth(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
 }
 
 function wrap(angle: number): number {
   return Math.atan2(Math.sin(angle), Math.cos(angle));
 }
 
+/** The speed a block of this height needs before it falls: small ones go with a tap, tall ones need a run-up. */
+export function speedToTopple(h: number): number {
+  return 1.5 + Math.max(0, h - 1.6) * 2;
+}
+
+/** The stage a player may play next: one past the last stage they cleared. */
+export function unlockedStage(cleared: number): number {
+  return Math.max(1, Math.min(STAGES, cleared + 1));
+}
+
+/** What a stage is made of. Early stages are small, flat and dry; later ones are bigger, hillier, wetter and busier. */
+export function stageSpec(stage: number) {
+  const n = Math.max(1, Math.min(STAGES, Math.round(stage)));
+  const amp = n === 1 ? 0 : Math.min(2.4, 0.4 + n * 0.075);
+  // Water from stage 4 on; the first stage of each world stays dry.
+  const wet = n >= 4 && (n - 1) % STAGES_PER_WORLD !== 0;
+  return {
+    stage: n,
+    world: Math.floor((n - 1) / STAGES_PER_WORLD),
+    half: 30 + n,
+    amp,
+    water: wet ? -amp * (0.5 - 0.008 * n) : null,
+    colors: n <= 2 ? 2 : n <= 5 ? 3 : n <= 12 ? 4 : WORLD_COLORS,
+    clusters: 4 + Math.round(n * 0.6),
+    tallest: Math.min(4.2, 2.4 + n * 0.07),
+  };
+}
+
+export function heightAt(t: Terrain, x: number, z: number): number {
+  if (t.amp === 0) return 0;
+  const edge = smooth((t.half - Math.max(Math.abs(x), Math.abs(z))) / 10);
+  if (edge === 0) return 0;
+  const start = smooth((Math.hypot(x, z) - 5) / 10);
+  if (start === 0) return 0;
+  let s = 0;
+  for (const w of t.waves) s += w.a * Math.sin(w.kx * x + w.kz * z + w.phase);
+  return t.amp * s * edge * start;
+}
+
+export function inWater(t: Terrain, x: number, z: number): boolean {
+  return t.water !== null && heightAt(t, x, z) < t.water;
+}
+
+const slope = { x: 0, z: 0 };
+/** How steeply the ground rises along x and z. The result is one shared object: read it before the next call. */
+export function slopeAt(t: Terrain, x: number, z: number) {
+  if (t.amp === 0) {
+    slope.x = slope.z = 0;
+    return slope;
+  }
+  const e = 0.3;
+  slope.x = (heightAt(t, x + e, z) - heightAt(t, x - e, z)) / (2 * e);
+  slope.z = (heightAt(t, x, z + e) - heightAt(t, x, z - e)) / (2 * e);
+  return slope;
+}
+
+/** Lays out a stage: its ground, and clusters of mixed colours on dry, gentle land away from the start. */
+export function buildStage(stage: number): { blocks: Block[]; target: number; terrain: Terrain } {
+  const spec = stageSpec(stage);
+  const rand = rng(spec.stage * 9973 + 17);
+  const lengths = [55, 38, 27, 19];
+  const weights = [0.4, 0.3, 0.2, 0.1];
+  const terrain: Terrain = {
+    half: spec.half,
+    amp: spec.amp,
+    water: spec.water,
+    waves: lengths.map((length, i) => {
+      const k = (Math.PI * 2) / (length * (0.85 + rand() * 0.3));
+      const dir = rand() * Math.PI * 2;
+      return { kx: Math.cos(dir) * k, kz: Math.sin(dir) * k, phase: rand() * Math.PI * 2, a: weights[i] };
+    }),
+  };
+  // Neighbouring stages hunt different colours.
+  const target = (spec.stage * 3 + Math.floor(rand() * 2)) % spec.colors;
+
+  const reach = spec.half - 5;
+  const dry = spec.water === null ? -Infinity : spec.water + 0.2;
+  const blocks: Block[] = [];
+  const fits = (x: number, z: number) => {
+    if (Math.hypot(x, z) <= 7 || Math.abs(x) >= spec.half - 3 || Math.abs(z) >= spec.half - 3) return false;
+    if (heightAt(terrain, x, z) < dry) return false;
+    const g = slopeAt(terrain, x, z);
+    if (Math.hypot(g.x, g.z) > 0.3) return false;
+    return blocks.every((b) => Math.hypot(b.x - x, b.z - z) > 2.6);
+  };
+
+  for (let c = 0; c < spec.clusters; c++) {
+    let placed = 0;
+    // A cluster whose spot is all water or steep ground tries a few other spots.
+    for (let spot = 0; spot < 6 && placed === 0; spot++) {
+      const angle = rand() * Math.PI * 2;
+      const dist = 9 + rand() * (reach - 9);
+      const cx = Math.sin(angle) * dist;
+      const cz = -Math.cos(angle) * dist;
+      const count = 3 + Math.floor(rand() * 4);
+      for (let i = 0; i < count; i++) {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const x = cx + (rand() - 0.5) * 9;
+          const z = cz + (rand() - 0.5) * 9;
+          if (!fits(x, z)) continue;
+          const g = slopeAt(terrain, x, z);
+          blocks.push({
+            x,
+            z,
+            y: heightAt(terrain, x, z),
+            gx: g.x,
+            gz: g.z,
+            w: 0.9 + rand() * 0.7,
+            d: 0.9 + rand() * 0.7,
+            h: 1.4 + rand() * (spec.tallest - 1.4),
+            yaw: rand() * Math.PI,
+            // The first block of each cluster is a target, so every cluster is worth a visit.
+            color: placed === 0 ? target : Math.floor(rand() * spec.colors),
+            state: STANDING,
+            fall: 0,
+            downFor: 0,
+            fx: 0,
+            fz: 1,
+          });
+          placed++;
+          break;
+        }
+      }
+    }
+  }
+  // Every stage has something to dodge.
+  if (!blocks.some((b) => b.color !== target)) {
+    const last = blocks[blocks.length - 1];
+    if (last) last.color = (target + 1) % spec.colors;
+  }
+  return { blocks, target, terrain };
+}
+
+/** A fresh go at a stage, with full lives. Losing every life starts the same stage again this way. */
+export function newGame(stage: number): Game {
+  const spec = stageSpec(stage);
+  const { blocks, target, terrain } = buildStage(spec.stage);
+  return {
+    stage: spec.stage,
+    target,
+    blocks,
+    terrain,
+    ball: { x: 0, z: 0, vx: 0, vz: 0 },
+    heading: 0,
+    spin: 0,
+    braked: 0,
+    flipped: false,
+    wet: false,
+    lives: START_LIVES,
+    remaining: blocks.filter((b) => b.color === target).length,
+    toppled: 0,
+    hurt: 0,
+    phase: "ready",
+  };
+}
+
 /** Advances the game by `dt` seconds and reports what happened. */
 export function step(game: Game, input: Input, dt: number, events: GameEvent[] = []): GameEvent[] {
-  // Blocks keep falling and settling in every phase, so a round ends with its last block on the ground.
+  // Blocks keep falling and settling in every phase, so a stage ends with its last block on the ground.
   for (const b of game.blocks) {
     if (b.state === FALLING) {
       b.fall += dt * FALL_SPEED;
@@ -191,25 +298,73 @@ export function step(game: Game, input: Input, dt: number, events: GameEvent[] =
   if (game.phase !== "playing") return events;
 
   const ball = game.ball;
+  const terrain = game.terrain;
   game.hurt = Math.max(0, game.hurt - dt);
 
-  // The finger steers relative to the camera: up the screen is away, right is right.
-  const sin = Math.sin(game.camYaw);
-  const cos = Math.cos(game.camYaw);
-  if (input.held) {
-    const ax = cos * input.x + sin * input.y;
-    const az = sin * input.x - cos * input.y;
-    ball.vx += ax * ACCEL * dt;
-    ball.vz += az * ACCEL * dt;
+  // Steering. The ball's heading is the front: sideways turns it, up drives it on, down brakes it and,
+  // if the finger stays down once it has all but stopped, turns it right round.
+  const down = input.held && input.y < -0.5 && Math.abs(input.x) < -input.y;
+  if (!down) {
+    game.braked = 0;
+    game.flipped = false;
   }
-  const drag = Math.exp(-(input.held ? DRAG_HELD : DRAG_FREE) * dt);
-  ball.vx *= drag;
-  ball.vz *= drag;
+  let thrust = 0;
+  let braking = false;
+  if (game.spin !== 0) {
+    const turn = Math.sign(game.spin) * Math.min(Math.abs(game.spin), SPIN_RATE * dt);
+    game.heading = wrap(game.heading + turn);
+    game.spin -= turn;
+    if (Math.abs(game.spin) < 1e-6) game.spin = 0;
+  } else if (input.held) {
+    game.heading = wrap(game.heading + input.x * TURN_RATE * dt);
+    if (down && !game.flipped) {
+      braking = true;
+      if (Math.hypot(ball.vx, ball.vz) < FLIP_SPEED) {
+        game.braked += dt;
+        if (game.braked >= FLIP_HOLD) {
+          game.spin = input.x < 0 ? -Math.PI : Math.PI;
+          game.flipped = true;
+          game.braked = 0;
+          events.push({ type: "turn" });
+        }
+      }
+    } else {
+      thrust = Math.min(1, Math.hypot(input.x, input.y));
+    }
+  }
+
+  const fx = Math.sin(game.heading);
+  const fz = -Math.cos(game.heading);
+  ball.vx += fx * thrust * ACCEL * dt;
+  ball.vz += fz * thrust * ACCEL * dt;
+
+  // Hills: downhill speeds the ball up, uphill slows it.
+  const g = slopeAt(terrain, ball.x, ball.z);
+  ball.vx -= g.x * SLOPE_PULL * dt;
+  ball.vz -= g.z * SLOPE_PULL * dt;
+
+  if (thrust > 0) {
+    // Sideways slip dies away, so the ball follows its front.
+    const side = ball.vx * -fz + ball.vz * fx;
+    const lose = side * (1 - Math.exp(-GRIP * dt));
+    ball.vx -= -fz * lose;
+    ball.vz -= fx * lose;
+  }
+
+  // Water slows the ball; it never costs a life.
+  const wet = inWater(terrain, ball.x, ball.z);
+  if (wet && !game.wet && Math.hypot(ball.vx, ball.vz) > 2) events.push({ type: "splash" });
+  game.wet = wet;
+
+  const drag = (input.held ? DRAG_HELD : DRAG_FREE) + (wet ? DRAG_WATER : 0) + (braking ? DRAG_BRAKE : 0);
+  const keep = Math.exp(-drag * dt);
+  ball.vx *= keep;
+  ball.vz *= keep;
   ball.x += ball.vx * dt;
   ball.z += ball.vz * dt;
 
   // The low wall round the map.
-  const limit = HALF - BALL_RADIUS;
+  const limit = terrain.half - BALL_RADIUS;
   let hitWall = false;
   if (Math.abs(ball.x) > limit) {
     ball.x = Math.sign(ball.x) * limit;
@@ -295,13 +450,6 @@ export function step(game: Game, input: Input, dt: number, events: GameEvent[] =
         return events;
       }
     }
-  }
-
-  // The camera swings round behind the way the ball rolls. Rolling straight back at it leaves it be.
-  const speed = Math.hypot(ball.vx, ball.vz);
-  if (speed > 1) {
-    const heading = Math.atan2(ball.vx, -ball.vz);
-    game.camYaw = wrap(game.camYaw + Math.sin(wrap(heading - game.camYaw)) * 1.1 * Math.min(1, speed / 8) * dt);
   }
   return events;
 }
