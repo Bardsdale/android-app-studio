@@ -33,7 +33,7 @@ import { impact, success, tick } from "@/lib/haptics";
 const MAX_BLOCKS = 160;
 /** Points of finger travel for full push. */
 const FULL_PUSH = 70;
-/** Below this the finger has only been placed, so the ball waits. */
+/** Below this the finger has only been placed, so the ball rolls straight ahead. */
 const PLACED = 8;
 /** The ground mesh covers this far from the middle, in metres. The biggest map is smaller than this. */
 const GRID_HALF = 44;
@@ -109,6 +109,8 @@ const cOut = new THREE.Color();
 const HIDDEN = new THREE.Matrix4().makeScale(0, 0, 0);
 /** How high the camera rides above the flat, following the ground under the ball. */
 let camHeight = 0;
+/** The way the camera faces. It swings round to stay behind the ball's front. */
+let camYaw = 0;
 
 /** Where a block stands, leans or lies: upright, tipping about its foot, then sinking into the ground. */
 function placeBlock(b: Block, out: THREE.Matrix4) {
@@ -221,6 +223,7 @@ function layOut(api: Scene3DApi, stage: Stage, game: Game) {
   (stage.arrow.material as THREE.MeshBasicMaterial).color.set(targetHex);
   stage.ball.quaternion.setFromAxisAngle(axis.set(0, 0, 1), Math.PI / 2);
   camHeight = 0;
+  camYaw = game.heading;
 }
 
 export function GameScene() {
@@ -491,10 +494,15 @@ export function GameScene() {
       s.arrow.visible = false;
     }
 
-    // The camera never turns. It sits behind and above the ball, looking away, and rides the hills gently.
+    // The camera stays behind the ball's front and swings round as the ball is steered. It looks almost
+    // straight at the ball, so the ball sits near the middle of the screen, and rides the hills gently.
+    const off = Math.atan2(Math.sin(g.heading - camYaw), Math.cos(g.heading - camYaw));
+    camYaw += off * (1 - Math.exp(-7 * dt));
+    const fx = Math.sin(camYaw);
+    const fz = -Math.cos(camYaw);
     camHeight += (ground - camHeight) * Math.min(1, dt * 3);
-    camera.position.set(g.ball.x, camHeight + 9, g.ball.z + 11);
-    camera.lookAt(look.set(g.ball.x, camHeight + 0.6, g.ball.z - 5));
+    camera.position.set(g.ball.x - fx * 11, camHeight + 9, g.ball.z - fz * 11);
+    camera.lookAt(look.set(g.ball.x + fx * 1.5, camHeight + 0.4, g.ball.z + fz * 1.5));
 
     if (frames.current++ % 6 === 0) {
       const speed = Math.hypot(g.ball.vx, g.ball.vz);
@@ -507,13 +515,13 @@ export function GameScene() {
     minDistance: 0,
     enabled: hud.phase === "playing",
     onBegin: () => {
-      // A finger placed, not yet moved: the ball waits.
+      // A finger placed, not yet moved: the ball sets off straight ahead.
       anchor.current = { x: 0, y: 0 };
-      input.current = { held: true, x: 0, y: 0 };
+      input.current = { held: true, x: 0, y: 0.6 };
       setSteered(true);
     },
     onUpdate: (e) => {
-      // The ball rolls the way the finger has moved from where it started. Go past full push and the start
+      // The finger steers from where it started: sideways turns the ball, up drives it, down brakes. Go past full push and the start
       // point follows the finger, so turning back never needs a long swipe.
       let vx = e.translationX - anchor.current.x;
       let vy = e.translationY - anchor.current.y;
@@ -527,7 +535,7 @@ export function GameScene() {
       }
       const now = Math.hypot(vx, vy);
       if (now < PLACED) {
-        input.current = { held: true, x: 0, y: 0 };
+        input.current = { held: true, x: 0, y: 0.6 };
         return;
       }
       const push = Math.min(1, now / FULL_PUSH) / now;
@@ -565,7 +573,7 @@ export function GameScene() {
         label="the ball and the blocks"
         poster={require("../../assets/poster.jpg")}
         look={WORLDS[0].look}
-        camera={{ fov: 46, far: 240, position: [0, 9, 11], target: [0, 0.6, -5] }}
+        camera={{ fov: 46, far: 240, position: [0, 9, 11], target: [0, 0.4, -1.5] }}
         setup={setup}
         frame={frame}
         onFail={() => setUnavailable(true)}
@@ -615,7 +623,7 @@ export function GameScene() {
             style={{ bottom: insets.bottom + 32 }}
           >
             <Text className="text-[15px] leading-[20px] text-card-foreground" style={semi}>
-              Slide your finger the way you want to roll
+              Hold to roll. Slide to steer, slide down to brake
             </Text>
           </View>
         ) : undefined}

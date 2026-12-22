@@ -17,6 +17,17 @@ const DRAG_HELD = 1.4;
 const DRAG_FREE = 2.2;
 /** Extra drag while the ball is in water: its top speed drops to about a third. */
 const DRAG_WATER = 3.2;
+/** Extra drag while the finger is held down the screen. */
+const DRAG_BRAKE = 4.5;
+/** How fast sideways slip dies away, so the ball goes where it points. */
+const GRIP = 4;
+/** Radians a second at full sideways push. */
+const TURN_RATE = 2.4;
+/** Radians a second while turning right round. */
+const SPIN_RATE = 5.5;
+/** Braking below this speed for `FLIP_HOLD` seconds turns the ball right round. */
+const FLIP_SPEED = 2;
+const FLIP_HOLD = 0.35;
 /** How hard a slope pulls the ball downhill. */
 const SLOPE_PULL = 11;
 const FALL_SPEED = 2.2;
@@ -67,6 +78,14 @@ export type Game = {
   blocks: Block[];
   terrain: Terrain;
   ball: { x: number; z: number; vx: number; vz: number };
+  /** The way the ball points, which is the front: 0 looks along -z. The camera sits behind it. */
+  heading: number;
+  /** Radians still to turn while the ball turns right round. */
+  spin: number;
+  /** Seconds the finger has been held down with the ball nearly stopped. */
+  braked: number;
+  /** The ball has turned round under this finger, so holding down now drives it on. */
+  flipped: boolean;
   wet: boolean;
   lives: number;
   remaining: number;
@@ -75,7 +94,7 @@ export type Game = {
   phase: Phase;
 };
 
-/** The finger, as a push from where it first touched: `x` right and `y` up the screen, each -1..1. The camera never turns, so up the screen is always -z. */
+/** The finger, as a push from where it first touched: `x` right and `y` up the screen, each -1..1. The camera sits behind the ball's front, so up the screen is always the way the ball points. */
 export type Input = { held: boolean; x: number; y: number };
 
 export type GameEvent =
@@ -84,6 +103,7 @@ export type GameEvent =
   | { type: "bump"; block: number }
   | { type: "wall" }
   | { type: "splash" }
+  | { type: "turn" }
   | { type: "life" }
   | { type: "clear" }
   | { type: "over" };
@@ -265,6 +285,10 @@ export function newGame(stage: number): Game {
     blocks,
     terrain,
     ball: { x: 0, z: 0, vx: 0, vz: 0 },
+    heading: 0,
+    spin: 0,
+    braked: 0,
+    flipped: false,
     wet: false,
     lives: START_LIVES,
     remaining: blocks.filter((b) => b.color === target).length,
@@ -294,13 +318,47 @@ export function step(game: Game, input: Input, dt: number, events: GameEvent[] =
   const terrain = game.terrain;
   game.hurt = Math.max(0, game.hurt - dt);
 
-  // Steering. The camera never turns, so the ball simply rolls the way the finger pushes:
-  // up the screen is away from the camera (-z), right is right (+x).
-  const len = Math.hypot(input.x, input.y);
-  if (input.held && len > 0) {
-    const push = Math.min(1, len);
-    ball.vx += (input.x / len) * push * ACCEL * dt;
-    ball.vz += (-input.y / len) * push * ACCEL * dt;
+  // Steering. The ball's heading is the front, and the camera sits behind it: sideways turns the ball,
+  // up drives it on, down brakes it and, if the finger stays down once it has all but stopped, turns it right round.
+  const down = input.held && input.y < -0.5 && Math.abs(input.x) < -input.y;
+  if (!down) {
+    game.braked = 0;
+    game.flipped = false;
+  }
+  let thrust = 0;
+  let braking = false;
+  if (game.spin !== 0) {
+    const turn = Math.sign(game.spin) * Math.min(Math.abs(game.spin), SPIN_RATE * dt);
+    game.heading = wrap(game.heading + turn);
+    game.spin -= turn;
+    if (Math.abs(game.spin) < 1e-6) game.spin = 0;
+  } else if (input.held) {
+    game.heading = wrap(game.heading + input.x * TURN_RATE * dt);
+    if (down && !game.flipped) {
+      braking = true;
+      if (Math.hypot(ball.vx, ball.vz) < FLIP_SPEED) {
+        game.braked += dt;
+        if (game.braked >= FLIP_HOLD) {
+          game.spin = input.x < 0 ? -Math.PI : Math.PI;
+          game.flipped = true;
+          game.braked = 0;
+          events.push({ type: "turn" });
+        }
+      }
+    } else {
+      thrust = Math.min(1, Math.hypot(input.x, input.y));
+    }
+  }
+  const fx = Math.sin(game.heading);
+  const fz = -Math.cos(game.heading);
+  ball.vx += fx * thrust * ACCEL * dt;
+  ball.vz += fz * thrust * ACCEL * dt;
+  if (thrust > 0) {
+    // Sideways slip dies away, so the ball follows its front.
+    const side = ball.vx * -fz + ball.vz * fx;
+    const lose = side * (1 - Math.exp(-GRIP * dt));
+    ball.vx -= -fz * lose;
+    ball.vz -= fx * lose;
   }
 
   // Hills: downhill speeds the ball up, uphill slows it.
@@ -313,7 +371,7 @@ export function step(game: Game, input: Input, dt: number, events: GameEvent[] =
   if (wet && !game.wet && Math.hypot(ball.vx, ball.vz) > 2) events.push({ type: "splash" });
   game.wet = wet;
 
-  const drag = (input.held ? DRAG_HELD : DRAG_FREE) + (wet ? DRAG_WATER : 0);
+  const drag = (input.held ? DRAG_HELD : DRAG_FREE) + (wet ? DRAG_WATER : 0) + (braking ? DRAG_BRAKE : 0);
   const keep = Math.exp(-drag * dt);
   ball.vx *= keep;
   ball.vz *= keep;

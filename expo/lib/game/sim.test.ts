@@ -5,6 +5,7 @@ import {
   buildStage,
   type Block,
   type Game,
+  heightAt,
   HURT_TIME,
   LIFE_EVERY,
   nearestTarget,
@@ -63,10 +64,23 @@ describe("steering", () => {
     expect(Math.abs(game.ball.x)).toBeLessThan(0.01);
   });
 
-  test("pushing down the screen rolls the ball towards the camera", () => {
-    const game = setup([], 0);
-    push(game, 0, -1);
-    expect(game.ball.z).toBeGreaterThan(1);
+  test("holding the finger down brakes first, then turns the ball right round", () => {
+    const game = setup([], 10);
+    push(game, 0, -1, 0.3);
+    // Braking: much slower, still facing the same way.
+    expect(Math.hypot(game.ball.vx, game.ball.vz)).toBeLessThan(4);
+    expect(game.heading).toBe(0);
+    // The finger stays down: the ball turns round and rolls back the way it came.
+    push(game, 0, -1, 2.5);
+    expect(Math.abs(Math.abs(game.heading) - Math.PI)).toBeLessThan(0.01);
+    expect(game.ball.vz).toBeGreaterThan(3);
+  });
+
+  test("lifting the finger during braking never turns the ball round", () => {
+    const game = setup([], 10);
+    push(game, 0, -1, 0.3);
+    run(game, 2);
+    expect(game.heading).toBe(0);
   });
 
   test("pushing right rolls the ball right, and left rolls it left", () => {
@@ -78,11 +92,16 @@ describe("steering", () => {
     expect(left.ball.x).toBeLessThan(-1);
   });
 
-  test("the ball goes where the finger points, whichever way it was rolling", () => {
-    const game = setup([], 12);
-    // It rolls away from the camera, and the finger now pushes right.
-    push(game, 1, 0, 1.5);
-    expect(game.ball.vx).toBeGreaterThan(4);
+  test("the way the ball is steered becomes the front", () => {
+    const game = setup([], 0);
+    // Steer right for a moment, then push straight up the screen: the ball keeps to its new front.
+    push(game, 1, 0, 0.4);
+    const front = game.heading;
+    expect(front).toBeGreaterThan(0.5);
+    push(game, 0, 1, 1.5);
+    expect(game.heading).toBe(front);
+    const way = Math.atan2(game.ball.vx, -game.ball.vz);
+    expect(Math.abs(way - front)).toBeLessThan(0.1);
   });
 
   test("a finger that is down but has not moved does not push the ball", () => {
@@ -90,6 +109,28 @@ describe("steering", () => {
     push(game, 0, 0);
     expect(game.ball.x).toBe(0);
     expect(game.ball.z).toBe(0);
+  });
+});
+
+describe("the ground", () => {
+  test("water slows the ball and never costs a life", () => {
+    const dry = setup([], 0);
+    dry.terrain = { half: 200, amp: 0, water: null, waves: [] };
+    push(dry, 0, 1, 3);
+    const wet = setup([], 0);
+    wet.terrain = { half: 200, amp: 0, water: 1, waves: [] };
+    push(wet, 0, 1, 3);
+    expect(Math.hypot(wet.ball.vx, wet.ball.vz)).toBeLessThan(Math.hypot(dry.ball.vx, dry.ball.vz) * 0.5);
+    expect(wet.lives).toBe(START_LIVES);
+  });
+
+  test("a ball left on a slope rolls downhill", () => {
+    const game = setup([], 0);
+    game.terrain = { half: 60, amp: 2, water: null, waves: [{ kx: 0.1, kz: 0, phase: 0, a: 1 }] };
+    game.ball = { x: 20, z: 0, vx: 0, vz: 0 };
+    const before = heightAt(game.terrain, game.ball.x, game.ball.z);
+    run(game, 4);
+    expect(heightAt(game.terrain, game.ball.x, game.ball.z)).toBeLessThan(before - 0.1);
   });
 });
 
